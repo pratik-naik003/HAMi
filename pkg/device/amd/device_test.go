@@ -153,6 +153,50 @@ func Test_MutateAdmission(t *testing.T) {
 	}
 }
 
+// A container that templates both amd.com/gpu and amd.com/gpu-core-pct down
+// to 0 asks for no device, which is how GenerateResourceRequests reads it.
+// Admission must not treat the zero core percentage as an invalid GPU request.
+func TestMutateAdmissionZeroCountCorePercentage(t *testing.T) {
+	dev := InitAMDGPUDevice(AMDConfig{
+		ResourceCountName:  "amd.com/gpu",
+		ResourceMemoryName: "amd.com/gpu-mem",
+		ResourceCoreName:   "amd.com/gpu-core-pct",
+		RuntimeClassName:   "amd",
+	})
+	tests := []struct {
+		name    string
+		core    string
+		wantErr string
+	}{
+		{name: "zero core percentage is admitted with zero count", core: "0"},
+		{name: "core percentage above 100 is still rejected", core: "101", wantErr: "must be an integer percentage between 0 and 100"},
+		{name: "negative core percentage is still rejected", core: "-1", wantErr: "must be an integer percentage between 0 and 100"},
+		{name: "fractional core percentage is still rejected", core: "50m", wantErr: "must be an integer percentage between 0 and 100"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctr := &corev1.Container{Name: "ctr", Resources: corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{
+					"amd.com/gpu":          resource.MustParse("0"),
+					"amd.com/gpu-core-pct": resource.MustParse(tt.core),
+				},
+			}}
+			pod := &corev1.Pod{}
+			found, err := dev.MutateAdmission(ctr, pod)
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			assert.NilError(t, err)
+			assert.Equal(t, true, found)
+			assert.Assert(t, pod.Spec.RuntimeClassName == nil)
+			req, err := dev.GenerateResourceRequests(ctr)
+			assert.NilError(t, err)
+			assert.DeepEqual(t, device.ContainerDeviceRequest{}, req)
+		})
+	}
+}
+
 func Test_GetNodeDevices(t *testing.T) {
 	const registerJSON = `[{"id":"GPU-0","index":0,"count":1,"devmem":8192,"devcore":100,"type":"amd","numa":0,"health":true}]`
 
